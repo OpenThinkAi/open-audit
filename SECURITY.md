@@ -34,8 +34,8 @@ back within two weeks, follow up on the same report.
   `claude` CLI. Only audit code you are allowed to send to Anthropic under
   your account's terms.
 - **Secret-looking files are withheld by default.** Files that look like
-  credentials (for example `.env*`, private keys, credential stores) are not
-  sent. This is a pattern-based heuristic, not a guarantee: secrets embedded
+  credentials (for example `.env*` and `*.env`, private keys, credential stores)
+  are not sent. This is a pattern-based heuristic, not a guarantee: secrets embedded
   in ordinary source files will be sent.
 - **Subject code is never executed.** oaudit reads files; it does not build,
   install, test, or run anything in the audited tree, and runs no hooks or
