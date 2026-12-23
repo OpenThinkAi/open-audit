@@ -39,7 +39,7 @@
 //! an excluded `node_modules/**` isn't, and neither is a `.git` or a
 //! directory symlink under a file-shaped scope such as `**/*.js`.
 //!
-//! Secrets. A default denylist (`.env`, private keys, credential files —
+//! Secrets. A default denylist (`.env*`, private keys, credential files —
 //! see `is_possible_secret`) is applied in ALL modes: those files are
 //! never read, and their paths are reported in `GatherStats.skipped_files`
 //! as "withheld: possible secret". `GatherOptions.include_secrets` opts
@@ -807,9 +807,9 @@ const GLOB_OPTS: glob::MatchOptions = glob::MatchOptions {
 /// we shouldn't ship `.git/objects/` to the LLM.
 const FALLBACK_EXCLUDES: &[&str] = &[".git/**", "node_modules/**", "target/**"];
 
-/// File names (lowercased) withheld by the secret denylist.
+/// File names (lowercased) withheld by the secret denylist. `.env*` names
+/// are handled separately in `is_possible_secret`.
 const SECRET_FILE_NAMES: &[&str] = &[
-    ".env",
     ".npmrc",
     ".pypirc",
     ".netrc",
@@ -823,6 +823,8 @@ const SECRET_FILE_NAMES: &[&str] = &[
     ".terraformrc",
     "terraform.rc",
     "credentials.tfrc.json",
+    ".dockercfg",
+    ".boto",
 ];
 
 /// File-name prefixes (lowercased) withheld: SSH private keys. Matches
@@ -830,10 +832,12 @@ const SECRET_FILE_NAMES: &[&str] = &[
 /// audit needs.
 const SECRET_NAME_PREFIXES: &[&str] = &["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
 
-/// Extensions (lowercased, with dot) withheld: key and keystore formats,
+/// Extensions (lowercased, with dot) withheld: env files named by prefix
+/// (`prod.env`), key and keystore formats,
 /// password vaults, VPN profiles, and Terraform state (which routinely
 /// holds plaintext passwords and keys).
 const SECRET_EXTENSIONS: &[&str] = &[
+    ".env",
     ".pem",
     ".key",
     ".p12",
@@ -856,10 +860,14 @@ const SECRET_FILES_IN_DIR: &[(&str, &str)] = &[
 ];
 
 /// Directories whose entire contents are withheld, at any depth.
-const SECRET_DIRS: &[&str] = &[".aws", ".ssh", ".gnupg"];
+const SECRET_DIRS: &[&str] = &[".aws", ".azure", ".ssh", ".gnupg"];
 
-/// `.env.<suffix>` variants that are conventionally committed templates
-/// with placeholder values, and so are allowed through.
+/// `(parent, child)` directory pairs whose entire contents are withheld, at
+/// any depth: a child name too generic to withhold on its own.
+const SECRET_NESTED_DIRS: &[(&str, &str)] = &[(".config", "gcloud")];
+
+/// Final suffixes marking a `.env*` file as a conventionally committed
+/// template with placeholder values, and so allowed through.
 const ENV_TEMPLATE_SUFFIXES: &[&str] = &["example", "sample", "template"];
 
 /// Does `rel_path` (forward-slash separated) look like a secret-bearing
@@ -877,6 +885,13 @@ fn is_possible_secret(rel_path: &str) -> bool {
     {
         return true;
     }
+    if dirs.windows(2).any(|w| {
+        SECRET_NESTED_DIRS
+            .iter()
+            .any(|(p, c)| w[0].eq_ignore_ascii_case(p) && w[1].eq_ignore_ascii_case(c))
+    }) {
+        return true;
+    }
     if let Some(parent) = dirs.last()
         && SECRET_FILES_IN_DIR
             .iter()
@@ -887,8 +902,10 @@ fn is_possible_secret(rel_path: &str) -> bool {
     if name.starts_with("service-account") && name.ends_with(".json") {
         return true;
     }
-    if let Some(suffix) = name.strip_prefix(".env.") {
-        return !ENV_TEMPLATE_SUFFIXES.contains(&suffix);
+    if name.starts_with(".env") {
+        return !name
+            .rsplit_once('.')
+            .is_some_and(|(_, suffix)| ENV_TEMPLATE_SUFFIXES.contains(&suffix));
     }
     SECRET_FILE_NAMES.contains(&name.as_str())
         || SECRET_NAME_PREFIXES.iter().any(|p| name.starts_with(p))
@@ -1740,6 +1757,20 @@ mod tests {
             "app/.env",
             ".env.local",
             ".env.production",
+            ".envrc",
+            "app/.envrc",
+            ".env-production",
+            ".env_local",
+            ".ENV.Local",
+            ".env.example.local",
+            "prod.env",
+            "deploy/docker.env",
+            ".dockercfg",
+            "home/.boto",
+            ".azure/accessTokens.json",
+            "home/.azure/msal_token_cache.json",
+            ".config/gcloud/access_tokens.db",
+            "home/.config/gcloud/configurations/config_default",
             "certs/server.pem",
             "tls.key",
             "cert.p12",
@@ -1789,7 +1820,16 @@ mod tests {
             ".env.example",
             ".env.sample",
             ".env.template",
+            ".env.production.example",
+            ".envrc.sample",
+            "prod.env.example",
             "src/env.rs",
+            "env/prod.ts",
+            "prod.tfvars",
+            "src/gcloud/client.rs",
+            "gcloud/deploy.sh",
+            ".config/app/gcloud.toml",
+            "azure/pipeline.yml",
             "config.json",
             "docs/credentials.md",
             "keys.rs",

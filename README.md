@@ -226,11 +226,13 @@ content, …), `archive` (zip/jar, gzip, tar, 7z, …) or `data`, with
   under your account, so your plan's data terms apply. Each spec in
   `--against` sends the files again, so three specs cost three times the
   usage.
-- Files that look like secrets (`.env*` except `.env.example`-style
-  templates, private keys, `.npmrc`, `.netrc`, `.pgpass`, cloud and
-  Kubernetes credentials, Terraform state, `gh` and Vault tokens, `.gnupg/`,
-  …) are withheld by default and listed as skipped. This is a filename heuristic:
-  secrets inside ordinary source files are still sent.
+- Files that look like secrets (`.env*` and `*.env` except
+  `.env.example`-style templates, private keys, `.npmrc`, `.netrc`,
+  `.pgpass`, cloud (`.aws/`, `.azure/`, `.config/gcloud/`, `.boto`), Docker
+  and Kubernetes credentials, Terraform state, `gh` and Vault tokens,
+  `.gnupg/`, …) are withheld by default and listed as skipped. This is a
+  filename heuristic: secrets inside ordinary source files are still sent,
+  and so are `*.tfvars` files, which the infra specs audit.
 - The `claude` process runs as a plain text completion: **no tools, no MCP
   servers, no hooks, no user or project settings**, in an empty temporary
   directory, with a 15-minute timeout per spec. A malicious subject can try
