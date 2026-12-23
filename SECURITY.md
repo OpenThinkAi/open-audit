@@ -47,9 +47,11 @@ back within two weeks, follow up on the same report.
 - **The subject can't choose its own auditor.** When you run oaudit from
   inside the thing being audited, or from a directory that contains it, and
   any spec in the run is untrusted, all `.oaudit/auditors/` overrides in
-  that directory are ignored, and subject files are
-  fenced with a random per-run marker so their content can't impersonate
-  oaudit's instructions.
+  that directory are ignored. Text read from stdin has no location, so an
+  untrusted `oaudit text` run always ignores overrides in the current
+  directory; an override for an untrusted auditor has to be passed as a file
+  path in `--against`. Subject files are fenced with a random
+  per-run marker so their content can't impersonate oaudit's instructions.
 - **Results are LLM judgments, not guarantees.** Findings can be wrong, and
   runs vary. A clean result is not proof that the code is safe. Audited
   content can try to prompt-inject the auditor into a clean verdict; that

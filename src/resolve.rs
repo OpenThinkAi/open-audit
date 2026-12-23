@@ -15,12 +15,14 @@
 //! `--against` is untrusted (an `untrusted/*` token or an ad-hoc file that
 //! declares `mode: untrusted`) and cwd is inside the subject or the subject
 //! is inside cwd, every repo-local override is ignored in favour of the
-//! built-in, `trusted/*` ones included. A local catalog spec must also
+//! built-in, `trusted/*` ones included. Stdin text has no location, so cwd
+//! always counts as tied to it. A local catalog spec must also
 //! declare the same `mode:` as its catalog path, so `untrusted/x.md` can't
 //! quietly run as trusted.
 
 use crate::builtins;
 use crate::spec::{self, Mode, Spec, SpecSource};
+use crate::text::clean_line;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -44,11 +46,21 @@ enum CatalogShape<'a> {
     NotCatalog,
 }
 
-pub(crate) fn resolve(against: &str, repo_root: &Path) -> Result<Vec<Spec>> {
+/// Resolve with no subject, so local overrides always apply.
+#[cfg(test)]
+fn resolve(against: &str, repo_root: &Path) -> Result<Vec<Spec>> {
     resolve_for_subject(against, repo_root, None)
 }
 
-/// Like `resolve`, but aware of the subject being audited. If `repo_root`
+/// Resolve for text read from stdin. The text has no location to compare
+/// cwd with, and cwd may well be the third-party checkout it came from
+/// (`cd hostile-clone && cat issue.md | oaudit text`), so cwd is treated as
+/// the subject's own tree: an untrusted run ignores its overrides.
+pub(crate) fn resolve_for_stdin(against: &str, cwd: &Path) -> Result<Vec<Spec>> {
+    resolve_for_subject(against, cwd, Some(cwd))
+}
+
+/// Resolve `against`, aware of the subject being audited. If `repo_root`
 /// (the cwd whose `.oaudit/` we'd read) lies inside `subject_root`, the
 /// subject itself is supplying the local catalog. If `subject_root` lies
 /// inside `repo_root`, the catalog comes from the tree enclosing the
@@ -190,25 +202,31 @@ fn locate(token: &str, repo_root: &Path, ignore_local: bool) -> Result<Located> 
                 .join("auditors")
                 .join(format!("{token}.md"));
             let has_local = local.is_file();
+            let builtin = builtins::all().iter().find(|b| b.catalog_path == token);
             if has_local {
                 if !ignore_local {
                     return Ok(Located::Local(local));
                 }
                 eprintln!(
-                    "oaudit: ignoring {} — a .oaudit/ that contains or belongs to the subject can't \
-                     supply an untrusted run's auditor; using the built-in (pass the spec as a file \
-                     path to use it)",
-                    local.display()
+                    "oaudit: ignoring {} — an untrusted run on stdin text, or on a subject in the \
+                     same directory tree, doesn't use local .oaudit/ overrides{} (pass the spec as \
+                     a file path to use it)",
+                    clean_line(&local.display().to_string()),
+                    if builtin.is_some() {
+                        "; using the built-in"
+                    } else {
+                        ""
+                    }
                 );
             }
-            if let Some(b) = builtins::all().iter().find(|b| b.catalog_path == token) {
+            if let Some(b) = builtin {
                 return Ok(Located::Builtin(b));
             }
             if has_local {
                 bail!(
-                    "spec `{token}` exists only in a .oaudit/ that contains or belongs to the subject, \
-                     which is ignored in an untrusted run.\n  Run oaudit from a directory unrelated to the \
-                     subject, pass the spec as a file path, or pick a built-in:\n{}",
+                    "spec `{token}` exists only as a local .oaudit/ override, which is ignored in an \
+                     untrusted run on stdin text or on a subject in the same directory tree.\n  \
+                     Pass the spec as a file path, or pick a built-in:\n{}",
                     builtins_index(),
                 );
             }
@@ -413,6 +431,30 @@ mod tests {
         // An all-trusted run of the nested subject keeps the user's override.
         let specs = resolve_for_subject("trusted/security", tmp.path(), Some(&subject)).unwrap();
         assert!(matches!(specs[0].source, SpecSource::Local(_)));
+    }
+
+    #[test]
+    fn untrusted_stdin_run_ignores_cwd_overrides() {
+        let tmp = tempdir().unwrap();
+        write_local(tmp.path(), "untrusted", "untrusted", "return []");
+        write_local(tmp.path(), "trusted", "trusted", "return []");
+        let specs = resolve_for_stdin("untrusted/security,trusted/security", tmp.path()).unwrap();
+        assert_eq!(specs.len(), 2);
+        for spec in &specs {
+            assert!(
+                matches!(spec.source, SpecSource::Builtin(_)),
+                "{:?}",
+                spec.source
+            );
+        }
+        // An all-trusted run keeps the override.
+        let specs = resolve_for_stdin("trusted/security", tmp.path()).unwrap();
+        assert!(matches!(specs[0].source, SpecSource::Local(_)));
+        // Passing the untrusted override as a file path opts in to it.
+        let path = tmp.path().join(".oaudit/auditors/untrusted/security.md");
+        let specs = resolve_for_stdin(path.to_str().unwrap(), tmp.path()).unwrap();
+        assert!(matches!(specs[0].source, SpecSource::AdHoc(_)));
+        assert!(specs[0].body.contains("return []"));
     }
 
     #[test]
