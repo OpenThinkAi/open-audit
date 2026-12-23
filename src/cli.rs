@@ -3,10 +3,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::render;
 use crate::resolve;
+use crate::text::{clean, clean_line};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -97,7 +98,9 @@ pub enum Command {
         /// Comma-separated specs to audit against
         /// (e.g. `untrusted/llm-security` or `./my.md`).
         /// Defaults to `untrusted/llm-security` — the text-shaped subject
-        /// calls for the LLM/agent surface auditor.
+        /// calls for the LLM/agent surface auditor. If any spec is
+        /// untrusted, `.oaudit/auditors/` overrides in the current
+        /// directory are ignored; pass your own spec as a file path.
         #[arg(long)]
         against: Option<String>,
 
@@ -110,6 +113,10 @@ pub enum Command {
     List,
 
     /// Print a spec's full content (or open in browser with --open).
+    ///
+    /// Which spec was found (built-in, local override or file) is printed
+    /// to stderr. Control and invisible characters are stripped when stdout
+    /// is a terminal; piped output is the spec's exact text.
     Explain {
         /// Spec name (e.g. `untrusted/security`) or path to a .md file.
         spec: String,
@@ -253,7 +260,7 @@ async fn audit_file(
 
 async fn audit_text(label: &str, against: &str, format: Format) -> Result<u8> {
     let cwd = std::env::current_dir()?;
-    let specs = resolve::resolve(against, &cwd)?;
+    let specs = resolve::resolve_for_stdin(against, &cwd)?;
     let content = read_stdin().context("reading stdin")?;
     let text = crate::subject::text::new(label, content)?;
     let subject = crate::subject::Subject::Text(text);
@@ -296,14 +303,22 @@ async fn explain(spec: &str, open: bool) -> Result<()> {
     let (full, label) = resolve::lookup_raw(spec, &cwd)?;
 
     if open {
-        render::render_spec(&full, Some(&label)).await
-    } else if full.ends_with('\n') {
-        print!("{full}");
-        Ok(())
-    } else {
-        println!("{full}");
-        Ok(())
+        return render::render_spec(&full, Some(&label)).await;
     }
+    eprintln!("oaudit: showing {}", clean_line(&label));
+    print!("{}", explain_output(full, std::io::stdout().is_terminal()));
+    Ok(())
+}
+
+/// The text `explain` prints. A local spec can come from a third-party
+/// checkout, so it's sanitised for a terminal; piped output stays exact so
+/// sections can be copied from it. Always ends with a newline.
+fn explain_output(full: String, to_terminal: bool) -> String {
+    let mut out = if to_terminal { clean(&full) } else { full };
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 fn list_specs() -> Result<()> {
@@ -336,15 +351,29 @@ fn list_specs() -> Result<()> {
         println!("repo-local specs (use `oaudit explain <mode>/<name>` to view):");
         for (catalog, path) in &local {
             let rel = path.strip_prefix(&cwd).unwrap_or(path);
-            let suffix = if builtin_paths.contains(catalog.as_str()) {
-                "  (overrides built-in)"
-            } else {
-                ""
-            };
-            println!("  {}  ({}){}", catalog, rel.display(), suffix);
+            println!(
+                "{}",
+                local_spec_line(catalog, rel, builtin_paths.contains(catalog.as_str()))
+            );
         }
     }
     Ok(())
+}
+
+/// One `oaudit list` row for a repo-local spec. The name comes from a file
+/// name that may be a third party's, so it's sanitised.
+fn local_spec_line(catalog: &str, rel: &Path, overrides_builtin: bool) -> String {
+    let suffix = if overrides_builtin {
+        "  (overrides built-in)"
+    } else {
+        ""
+    };
+    format!(
+        "  {}  ({}){}",
+        clean_line(catalog),
+        clean_line(&rel.display().to_string()),
+        suffix
+    )
 }
 
 #[cfg(test)]
@@ -365,6 +394,27 @@ mod tests {
         assert_eq!(
             repo_scope(&["--scope", "src/**", "--scope", "package.json,bun.lock"]),
             vec!["src/**", "package.json", "bun.lock"]
+        );
+    }
+
+    #[test]
+    fn explain_sanitises_for_a_terminal_only() {
+        let hostile = "body\u{1b}]52;c;eA==\u{7}\u{202E}\r\n\tend\n";
+        assert_eq!(explain_output(hostile.into(), false), hostile);
+        assert_eq!(
+            explain_output(hostile.into(), true),
+            "body]52;c;eA==\n\tend\n"
+        );
+        assert_eq!(explain_output("no newline".into(), false), "no newline\n");
+    }
+
+    #[test]
+    fn list_row_is_one_sanitised_line() {
+        let name = "trusted/x\u{1b}[2K\n  y";
+        let rel = PathBuf::from(format!(".oaudit/auditors/{name}.md"));
+        assert_eq!(
+            local_spec_line(name, &rel, true),
+            "  trusted/x[2K   y  (.oaudit/auditors/trusted/x[2K   y.md)  (overrides built-in)"
         );
     }
 }

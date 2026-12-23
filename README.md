@@ -55,7 +55,7 @@ cat issue.md | oaudit text --label issue-42 --format human
 | `oaudit file <path>` | A single file or a non-git directory. `-` reads stdin (same as `text`). | `untrusted/security` |
 | `oaudit text` | Text from stdin (up to 256 KB). `--label` names it in findings. | `untrusted/llm-security` |
 | `oaudit list` | Lists built-in and repo-local specs. | |
-| `oaudit explain <spec>` | Prints a spec's full text. | |
+| `oaudit explain <spec>` | Prints a spec's full text; stderr says whether it's built-in or local. | |
 | `oaudit update` | Updates oaudit through whichever installer you used. | |
 
 Options for `repo` and `file`:
@@ -154,8 +154,12 @@ run: when you run oaudit from inside the thing being audited, or from a
 directory that contains it (say, auditing a skill inside a repo you just
 cloned), and any spec in `--against` is untrusted, every local override
 (including `trusted/*` ones) is ignored in favour of the built-ins, and a
-spec that exists only locally is an error. To use your own untrusted spec
-there, pass it as a file path in `--against`.
+spec that exists only locally is an error. Text from stdin (`oaudit text`,
+`oaudit file -`) has no location to compare, so the directory you run from
+always counts as the subject's: an untrusted run on stdin ignores its
+overrides wherever you are. To use your own untrusted spec in either case,
+pass it as a file path in `--against`, for example
+`oaudit text --against .oaudit/auditors/untrusted/llm-security.md`.
 
 ## JSON output
 
